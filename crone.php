@@ -2,9 +2,13 @@
 
 include 'Telegram.php';
 include 'functions.php';
+include 'admin_features.php';
+include 'env.php';
+load_dotenv();
+ensure_admin_dirs();
 
 $tg = new Telegram([
-	'token' => ""
+	'token' => bot_token()
 ]);
 
 
@@ -40,6 +44,7 @@ function send_notifications() {
 			$chat_id = $item['chat_id'];
 
 			$tg->set_chatId( $chat_id );
+			$res = null;
 			if ( !empty( $item['text'] ) ) {
 				$res = $tg->send_chatAction('typing')->send_message( $item['text'] )->result();
 			}
@@ -60,21 +65,46 @@ function send_notifications() {
                     'message_id' => $item['message_id']
 				]);
 			}
-			if (!empty($res['ok']) && !empty($res['description'])) {
+
+			$progress = broadcast_progress_get();
+			$ok = !empty($res['message_id']) || (!empty($res['ok']));
+			if (!empty($res['ok']) === false && !empty($res['description'])) {
+				$ok = false;
 				if($res['description'] == "Forbidden: bot was blocked by the user"){
 					//@unlink( dirname(__FILE__) . '/data/users/'.$chat_id.'.json' );
-				}else if(intval($res['error_code']) == 429){
-                	sleep(intval($res['parameters']['retry_after']));
+				}else if(intval($res['error_code'] ?? 0) == 429){
+                	sleep(intval($res['parameters']['retry_after'] ?? 1));
 					return;
 				}
 			}
 
+			if ($ok) {
+				$progress['sent'] = intval($progress['sent']) + 1;
+			} else {
+				$progress['failed'] = intval($progress['failed']) + 1;
+			}
+			$left = intval($progress['total']) - intval($progress['sent']) - intval($progress['failed']);
+			if ($left <= 0) {
+				$progress['active'] = false;
+			}
+			broadcast_progress_set($progress);
+
 			@unlink($k);
 			$x++;
+		}
+	} else {
+		$progress = broadcast_progress_get();
+		if (!empty($progress['active']) && intval($progress['total']) > 0) {
+			$left = intval($progress['total']) - intval($progress['sent']) - intval($progress['failed']);
+			if ($left <= 0) {
+				$progress['active'] = false;
+				broadcast_progress_set($progress);
+			}
 		}
 	}
 }
 while (1){
+	process_scheduled_broadcasts();
 	send_notifications();
 	sleep(1);
 }

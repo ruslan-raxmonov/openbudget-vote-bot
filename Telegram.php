@@ -79,10 +79,13 @@ class Telegram {
 
     public function set_replyKeyboard($arr=[], $remove_keyboard = false, $resize_keyboard = true)
     {
-        $this->reply_markup['keyboard'] = $arr;
-        $this->reply_markup['resize_keyboard'] = $resize_keyboard;
-        $this->reply_markup['remove_keyboard'] = $remove_keyboard;
-        $this->reply_markup['input_field_placeholder'] = "Test message";
+        $this->reply_markup = [
+            'keyboard' => $arr,
+            'resize_keyboard' => $resize_keyboard,
+        ];
+        if ($remove_keyboard) {
+            $this->reply_markup['remove_keyboard'] = true;
+        }
         return $this;
     }
 
@@ -130,10 +133,38 @@ class Telegram {
         return $this;
     }
 
+    public function send_rich_message($html_or_rich, $chat_id = null)
+    {
+        $chat_id = (!is_null($chat_id)) ? $chat_id : $this->chat_id;
+        $rich_message = is_array($html_or_rich) ? $html_or_rich : ['html' => $html_or_rich];
+        $params = [
+            'chat_id' => $chat_id,
+            'rich_message' => $rich_message,
+        ];
+        $this->result = $this->request('sendRichMessage', $params);
+        return $this;
+    }
+
+    public function answer_callback($callback_query_id, $text = null, $show_alert = false)
+    {
+        $params = ['callback_query_id' => $callback_query_id];
+        if (!is_null($text)) {
+            $params['text'] = $text;
+        }
+        if ($show_alert) {
+            $params['show_alert'] = true;
+        }
+        return $this->request('answerCallbackQuery', $params);
+    }
+
     public function send_photo($photo, $caption = null, $chat_id = null)
     {
         $chat_id = (!is_null($chat_id)) ? $chat_id : $this->chat_id;
         $data = compact('chat_id', 'photo', 'caption');
+        if (file_exists($photo) || filter_var($photo, FILTER_VALIDATE_URL)) {
+            $this->result = $this->uploadFile('sendPhoto', $data);
+            return $this;
+        }
         $this->result = $this->request('sendPhoto', $data);
         return $this;
     }
@@ -246,6 +277,9 @@ class Telegram {
         if( !is_null($this->reply_markup) && array_key_exists('inline_keyboard', $data['reply_markup']) && count( $data['reply_markup']['inline_keyboard'] ) > 0){
             unset( $data['reply_markup']['keyboard'] );
         }
+        if (!empty($data['reply_markup']) && is_array($data['reply_markup'])) {
+            $data['reply_markup'] = json_encode($data['reply_markup']);
+        }
         $key = array(
             'sendPhoto'    => 'photo',
             'sendAudio'    => 'audio',
@@ -254,9 +288,13 @@ class Telegram {
             'sendVideo'    => 'video',
             'setWebhook'   => 'certificate'
         );
+        $tempFile = null;
         if (filter_var($data[$key[$method]], FILTER_VALIDATE_URL)) {
-            $file = $_SERVER["DOCUMENT_ROOT"].dirname($_SERVER["PHP_SELF"]).'/tmp/'. md5(mt_rand(0, 9999));
-            $url = true;
+            $tmpDir = dirname(__FILE__) . '/tmp';
+            if (!is_dir($tmpDir)) {
+                @mkdir($tmpDir, 0755, true);
+            }
+            $file = $tmpDir . '/' . md5(mt_rand(0, 9999));
             file_put_contents($file, file_get_contents($data[$key[$method]]));
             $finfo = finfo_open(FILEINFO_MIME_TYPE);
             $mime_type = finfo_file($finfo, $file);
@@ -279,26 +317,23 @@ class Telegram {
             }
             $newFile = $file . ( (isset($extensions[$mime_type])) ? $extensions[$mime_type] : '.'.$cext );
             rename($file, $newFile);
-            $data[$key[$method]] = new CurlFile($newFile, $mime_type, ( !empty($nfilename) ? $nfilename.'.'.$cext : $newFile ));
+            $tempFile = $newFile;
+            $data[$key[$method]] = new CurlFile($newFile, $mime_type, ( !empty($nfilename) ? $nfilename.'.'.$cext : basename($newFile) ));
         } else {
             $finfo = finfo_open(FILEINFO_MIME_TYPE);
             $mime_type = finfo_file($finfo, $data[$key[$method]]);
-            $data[$key[$method]] = new CurlFile($data[$key[$method]], $mime_type, $data[$key[$method]]);
+            $data[$key[$method]] = new CurlFile($data[$key[$method]], $mime_type, basename($data[$key[$method]]));
         }
-        $url = $this->url . $this->bot_url . $this->token . '/' . $method;
+        $apiUrl = $this->url . $this->bot_url . $this->token . '/' . $method;
         $ch = curl_init();
-        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_URL, $apiUrl);
         curl_setopt($ch, CURLOPT_POST, 1);
-        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
-        /*curl_setopt($ch, CURLOPT_NOPROGRESS, false);
-        curl_setopt($ch, CURLOPT_PROGRESSFUNCTION, function($resource, $downloadSize, $downloaded, $uploadSize, $uploaded) use ($method, $data){
-            progress_upload($resource, $downloadSize, $downloaded, $uploadSize, $uploaded, $method, $data);
-        });*/
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $data);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
         $result = curl_exec($ch);
         curl_close($ch);
         $this->request = json_decode($result, TRUE);
-        if ($url) {@unlink($newFile);}
+        if ($tempFile) {@unlink($tempFile);}
         if ( $this->error_reporting && !$this->request['ok']) {
             //error_log(print_r($data, TRUE));
             //throw new TelegramException( $this->request['description'] );
@@ -421,6 +456,9 @@ class Telegram {
     }
 
     public function result( $k = null ){
+        if (!is_array($this->result)) {
+            return $this->result;
+        }
         if(array_key_exists('result', $this->result)){
             if ( !is_null($k) ) {
                 if(array_key_exists($k, $this->result)){

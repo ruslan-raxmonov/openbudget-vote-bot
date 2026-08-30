@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenBudget Vote Bot crone (notifications + scheduled)
+After=network.target
+
+[Service]
+Type=simple
+User=__WEB_USER__
+Group=__WEB_USER__
+WorkingDirectory=__APP_DIR__
+ExecStart=/usr/bin/php __APP_DIR__/crone.php
+Restart=always
+RestartSec=3
+StandardOutput=append:__APP_DIR__/crone.log
+StandardError=append:__APP_DIR__/crone.log
+
+[Install]
+WantedBy=multi-user.target

@@ -312,6 +312,11 @@ function application($application, $applications_count) {
     
     $message .= "🆔 ".$application['text'].PHP_EOL;
 
+    $amount = intval($application['amount'] ?? 0);
+    if ($amount > 0) {
+    	$message .= "💵 So'rov: ".$amount." so'm".PHP_EOL;
+    }
+
     $uc = getUserConfig( $user['id'], 'balance');
 	if (empty($uc)) $uc = "0";
     $message .= "💰 ".$uc.PHP_EOL;
@@ -325,12 +330,15 @@ function addRequest($data=[]) {
 	global $config, $tg;
 	$fileName = 'requests/' . $data['chat_id'].'.json';
 	if (!file_exists($fileName)) {
+		if (!isset($data['amount'])) {
+			$data['amount'] = intval(getUserConfig($data['chat_id'], 'balance'));
+		}
 		file_put_contents($fileName, json_encode($data));
+		notify_admins_new_withdraw($data);
 		return TRUE;
 	}
 
 	return FALSE;
-	
 }
 
 function generate_uuid() {
@@ -351,20 +359,317 @@ function format_phone( $number ) {
     return preg_replace( '/^(998)(90|91|93|94|95|97|98|99|33|88)([0-9]{3})([0-9]{2})([0-9]{2})$/', '+$1 ($2) $3-$4-$5', $number );
 }
 
-function api($method, $data){
-	
-	$ch = curl_init( 'opb.php?method=' . $method );
-	curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-	curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, 0); 
-	curl_setopt($ch, CURLOPT_POSTFIELDS, $data);
-	curl_setopt($ch, CURLOPT_TIMEOUT, 2);
-	curl_setopt( $ch, CURLOPT_HTTPHEADER, array("REMOTE_ADDR: 37.110.212.137", "HTTP_X_FORWARDED_FOR: 37.110.212.137", "HTTP_X_REAL_IP: 37.110.212.137"));
+function api($method, $data = []){
+	static $opb_loaded = false;
+	if (!$opb_loaded) {
+		require_once dirname(__FILE__) . '/opb.php';
+		$opb_loaded = true;
+	}
 
-	$response = curl_exec($ch);
+	if (!is_array($data)) {
+		$data = [];
+	}
 
-	curl_close($ch);
+	return opb_dispatch($method, $data);
+}
 
-	return json_decode($response, TRUE);
+function opb_error_message($data, $fallback = '') {
+	if (!is_array($data)) {
+		return $fallback ?: "⚠️ OpenBudget bilan bog'lanishda xatolik. Keyinroq urinib ko'ring.";
+	}
+
+	$raw = '';
+	if (!empty($data['data']['detail']) && is_string($data['data']['detail'])) {
+		$raw = $data['data']['detail'];
+	} elseif (!empty($data['data']['message']) && is_string($data['data']['message'])) {
+		$raw = $data['data']['message'];
+	} elseif (!empty($data['data']['error']) && is_string($data['data']['error'])) {
+		$raw = $data['data']['error'];
+	}
+
+	if ($raw !== '') {
+		$lower = mb_strtolower($raw, 'UTF-8');
+		if (
+			mb_strpos($lower, 'фойдаланувчи маълумотлари топилмади') !== false
+			|| mb_strpos($lower, 'user') !== false && mb_strpos($lower, 'not found') !== false
+			|| mb_strpos($lower, 'телефон рақам') !== false && mb_strpos($lower, 'топилмади') !== false
+		) {
+			return "⚠️ Bu telefon raqam OpenBudget tizimida ro'yxatdan o'tmagan.\n\n"
+				. "Hozirgi API login uchun mo'ljallangan. Ovoz berish uchun admin panelidan to'g'ri loyiha UUID manzilini kiriting "
+				. "(openbudget.uz dagi loyiha havolasidagi ID).";
+		}
+		if (!empty($data['data']['invalid_args']['error_code']) && $data['data']['invalid_args']['error_code'] === 'WRONG_CAPTCHA') {
+			return "❌ Captcha noto'g'ri kiritildi. Qayta urinib ko'ring yoki \"🔄 Yangi captcha\" bosing.";
+		}
+		return '⚠️ ' . $raw;
+	}
+
+	if (!empty($data['data']['invalid_args']['error_code'])) {
+		$code = $data['data']['invalid_args']['error_code'];
+		if ($code === 'WRONG_CAPTCHA') {
+			return "❌ Captcha noto'g'ri kiritildi. Qayta urinib ko'ring yoki \"🔄 Yangi captcha\" bosing.";
+		}
+	}
+
+	return $fallback ?: "⚠️ OpenBudget bilan bog'lanishda xatolik. Keyinroq urinib ko'ring.";
+}
+
+function save_captcha_image($base64_image, $chat_id) {
+	$dir = dirname(__FILE__) . '/tmp';
+	if (!is_dir($dir)) {
+		@mkdir($dir, 0755, true);
+	}
+
+	$image = base64_decode($base64_image, true);
+	if ($image === false || $image === '') {
+		return false;
+	}
+
+	$suffix = preg_replace('/\D/', '', (string)$chat_id);
+	$rawPath = $dir . '/captcha_' . $suffix . '_raw.jpg';
+	$path = $dir . '/captcha_' . $suffix . '.jpg';
+	if (file_put_contents($rawPath, $image) === false) {
+		return false;
+	}
+
+	if (function_exists('imagecreatefromstring')) {
+		$img = @imagecreatefromstring($image);
+		if ($img !== false) {
+			imagejpeg($img, $path, 92);
+			imagedestroy($img);
+			@unlink($rawPath);
+			return file_exists($path) ? $path : false;
+		}
+	}
+
+	$convert = trim((string) shell_exec('command -v convert 2>/dev/null'));
+	if ($convert !== '') {
+		$cmd = escapeshellarg($convert) . ' '
+			. escapeshellarg($rawPath)
+			. ' -strip -quality 92 '
+			. escapeshellarg($path)
+			. ' 2>/dev/null';
+		shell_exec($cmd);
+		@unlink($rawPath);
+		if (file_exists($path) && filesize($path) > 0) {
+			return $path;
+		}
+	}
+
+	@rename($rawPath, $path);
+	return file_exists($path) ? $path : false;
+}
+
+function h($text) {
+	return htmlspecialchars((string)$text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+}
+
+function kb_btn($text, $style = null, $extra = []) {
+	$btn = array_merge(['text' => $text], $extra);
+	if ($style) {
+		$btn['style'] = $style;
+	}
+	return $btn;
+}
+
+function user_menu_keyboard() {
+	return [
+		[ kb_btn('🗳️ Ovoz berish', 'primary') ],
+		[ kb_btn('💰 Hisobim', 'success'), kb_btn('💳 Pul yechish', 'danger') ],
+		[ kb_btn('🔗 Taklif qilish', 'primary'), kb_btn('🏆 TOP 10', 'success') ],
+	];
+}
+
+function admin_menu_keyboard() {
+	return [
+		[ kb_btn('📊 Statistika', 'primary'), kb_btn('💰 Moliya', 'success') ],
+		[ kb_btn('🏦 Murojaatlar', 'danger'), kb_btn('📜 Tarix', 'primary') ],
+		[ kb_btn('🔍 User qidiruv', 'primary'), kb_btn('👨‍👩‍👧 Foydalanuvchilar') ],
+		[ kb_btn('🗣 Ovozlar', 'primary'), kb_btn('📈 Kunlik', 'success') ],
+		[ kb_btn('🔗 Duplicate'), kb_btn('🧪 OPB test', 'primary') ],
+		[ kb_btn('📝 Matn'), kb_btn('🗄 Loyiha', 'primary') ],
+		[ kb_btn('💴 Ovoz summasi', 'success'), kb_btn('💶 Ref summasi', 'success') ],
+		[ kb_btn('💵 Min yechish'), kb_btn('🚦 Vote limit') ],
+		[ kb_btn('✍️ Bildirishnoma', 'primary'), kb_btn('📅 Reja') ],
+		[ kb_btn('📡 Progress'), kb_btn('🟢 Holat', 'success') ],
+		[ kb_btn('📁 Excel', 'primary'), kb_btn('📁 Yechish Excel') ],
+		[ kb_btn('🩺 Health'), kb_btn('💾 Backup', 'primary') ],
+		[ kb_btn('📋 Audit'), kb_btn('👨‍💻 Adminlar') ],
+		[ kb_btn('🗑 Tozalash', 'danger') ],
+		[ kb_btn('🏠 Asosiy menyu', 'danger') ],
+	];
+}
+
+function admin_stats_text() {
+	$s = bot_stats();
+	$notify = ($s['notify'] === 'on') ? '🟢 Yoqilgan' : '🔴 O\'chirilgan';
+	$project = $s['project'] !== '' ? $s['project'] : 'kiritilmagan';
+	$today_votes = votes_today();
+	$today_wd = withdrawals_today_count();
+	return "⚙️ <b>Admin panel</b>\n\n"
+		. "👥 Foydalanuvchilar: <b>{$s['users']}</b>\n"
+		. "🗣 Ovozlar: <b>{$s['votes']}</b> (bugun: <b>{$today_votes}</b>)\n"
+		. "🏦 Murojaatlar: <b>{$s['apps']}</b> (bugun yechilgan: <b>{$today_wd}</b>)\n"
+		. "⏳ Navbat: <b>{$s['queue']}</b>\n"
+		. "📢 Holat: <b>{$notify}</b>\n"
+		. "💴 Ovoz: <b>{$s['vote_pay']}</b> so'm\n"
+		. "💶 Referal: <b>{$s['ref_pay']}</b> so'm\n"
+		. "💵 Min yechish: <b>".get_min_withdraw()."</b> so'm\n"
+		. "🗄 Loyiha: <code>{$project}</code>\n\n"
+		. "👇 Admin tugmalaridan kerakli bo'limni tanlang.";
+}
+
+function top_users_html($limit = 10) {
+	$users = get_users(TRUE);
+	usort($users, function($a, $b) {
+		$av = intval($a['votes'] ?? 0);
+		$bv = intval($b['votes'] ?? 0);
+		if ($av === $bv) {
+			return intval($b['balance'] ?? 0) <=> intval($a['balance'] ?? 0);
+		}
+		return $bv <=> $av;
+	});
+	$users = array_slice($users, 0, $limit);
+	if (count($users) === 0) {
+		return '<b>🏆 TOP 10</b><p>Hali reyting uchun ma\'lumot yo\'q.</p>';
+	}
+
+	$medals = ['🥇','🥈','🥉'];
+	$lines = [];
+	foreach ($users as $i => $u) {
+		$rank = $i + 1;
+		$prefix = $medals[$i] ?? ($rank . '.');
+		$name = trim(($u['first_name'] ?? '') . ' ' . ($u['last_name'] ?? ''));
+		if ($name === '') {
+			$name = !empty($u['username']) ? '@'.$u['username'] : ('ID '.$u['id']);
+		}
+		$votes = intval($u['votes'] ?? 0);
+		$balance = intval($u['balance'] ?? 0);
+		$lines[] = $prefix.' <b>'.h($name).'</b> — '.$votes.' ovoz · '.$balance.' so\'m';
+	}
+
+	return '<b>🏆 TOP 10 eng faol foydalanuvchilar</b>
+<blockquote>'.implode("\n", $lines).'</blockquote>
+<tg-button-row align="center">
+  <tg-button type="callback_data" style="primary" data="user_act=vote">🗳️ Ovoz berish</tg-button>
+</tg-button-row>';
+}
+
+function bot_stats() {
+	return [
+		'users' => count(get_users(TRUE)),
+		'votes' => count(get_votes()),
+		'apps' => count(get_applications()),
+		'owners' => count(explode('|', trim((string)@file_get_contents('data/owners.dat')))),
+		'queue' => message_status('count'),
+		'notify' => message_status(),
+		'vote_pay' => intval(@file_get_contents('data/vote_payment.dat')),
+		'ref_pay' => intval(@file_get_contents('data/ref_payment.dat')),
+		'project' => trim((string)@file_get_contents('data/porjectid.dat')),
+	];
+}
+
+function admin_dashboard_html() {
+	$s = bot_stats();
+	$notify = ($s['notify'] === 'on') ? '🟢 Yoqilgan' : '🔴 O\'chirilgan';
+	$project = $s['project'] !== '' ? h($s['project']) : '<i>kiritilmagan</i>';
+
+	return '<b>⚙️ Admin panel</b>
+<p>Tezkor ko\'rsatkichlar va amallar. Asosiy menyu pastdagi tugmalarda qoladi.</p>
+
+<blockquote>👥 Foydalanuvchilar: <b>'.$s['users'].'</b>
+🗣 Ovozlar: <b>'.$s['votes'].'</b>
+🏦 Murojaatlar: <b>'.$s['apps'].'</b>
+⏳ Navbat: <b>'.$s['queue'].'</b>
+📢 Holat: <b>'.$notify.'</b>
+💴 Ovoz: <b>'.$s['vote_pay'].'</b> so\'m
+💶 Referal: <b>'.$s['ref_pay'].'</b> so\'m
+🗄 Loyiha: '.$project.'</blockquote>
+
+<tg-button-row>
+  <tg-button type="callback_data" style="primary" data="admin_act=votes">🗣 Ovozlar</tg-button>
+  <tg-button type="callback_data" style="primary" data="admin_act=apps">🏦 Murojaatlar</tg-button>
+</tg-button-row>
+<tg-button-row>
+  <tg-button type="callback_data" data="admin_act=users">👨‍👩‍👧 Userlar</tg-button>
+  <tg-button type="callback_data" data="admin_act=owners">👨‍💻 Adminlar</tg-button>
+</tg-button-row>
+<tg-button-row>
+  <tg-button type="callback_data" style="success" data="admin_act=status">🟢 Holat</tg-button>
+  <tg-button type="callback_data" data="admin_act=notify">✍️ Bildirishnoma</tg-button>
+</tg-button-row>
+<tg-button-row>
+  <tg-button type="callback_data" data="admin_act=excel">📁 Excel</tg-button>
+  <tg-button type="callback_data" style="danger" data="admin_act=clear_ask">🗑 Tozalash</tg-button>
+</tg-button-row>
+<tg-button-row>
+  <tg-button type="callback_data" data="admin_act=project">🗄 Loyiha</tg-button>
+  <tg-button type="callback_data" data="admin_act=vote_pay">💴 Ovoz</tg-button>
+  <tg-button type="callback_data" data="admin_act=ref_pay">💶 Ref</tg-button>
+</tg-button-row>
+<tg-button-row align="center">
+  <tg-button type="callback_data" style="link" data="admin_act=refresh">🔄 Yangilash</tg-button>
+</tg-button-row>';
+}
+
+function admin_status_html() {
+	$count = message_status('count');
+	$status = (message_status() == 'on') ? '🟢 Yoqilgan' : '🔴 O\'chirilgan';
+	return '<b>📢 Bildirishnoma holati</b>
+<blockquote>Holat: <b>'.$status.'</b>
+Navbatdagi xabarlar: <b>'.$count.'</b></blockquote>
+<tg-button-row>
+  <tg-button type="callback_data" style="success" data="status=on">🟢 Yoqish</tg-button>
+  <tg-button type="callback_data" data="status=check">🔄 Tekshirish</tg-button>
+  <tg-button type="callback_data" style="danger" data="status=off">🔴 O\'chirish</tg-button>
+</tg-button-row>
+<tg-button-row align="center">
+  <tg-button type="callback_data" style="danger" data="clear=true">🗑 Navbatni tozalash</tg-button>
+</tg-button-row>';
+}
+
+function admin_excel_html($url) {
+	$url = h($url);
+	return '<b>📁 Excel eksport</b>
+<p>Ovozlar ro\'yxatini yuklab olish uchun havola:</p>
+<blockquote>'.$url.'</blockquote>
+<tg-button-row>
+  <tg-button type="url" style="primary" url="'.$url.'">Ochish</tg-button>
+  <tg-button type="copy_text" text="'.$url.'">Nusxa olish</tg-button>
+</tg-button-row>';
+}
+
+function admin_clear_votes_html() {
+	return '<b>🗑 Ovozlarni tozalash</b>
+<p>Bu amal barcha saqlangan ovozlarni o\'chiradi. Davom etasizmi?</p>
+<tg-button-row>
+  <tg-button type="callback_data" style="danger" data="clearvote=yes">✅ Ha, tozalash</tg-button>
+  <tg-button type="callback_data" style="primary" data="admin_act=refresh">❌ Bekor</tg-button>
+</tg-button-row>';
+}
+
+function user_balance_html($balance) {
+	$balance = h($balance);
+	$min = get_min_withdraw();
+	return '<b>💰 Hisobingiz</b>
+<blockquote>Mablag\': <b>'.$balance.' so\'m</b>
+Minimal yechish: <b>'.$min.' so\'m</b></blockquote>
+<tg-button-row>
+  <tg-button type="callback_data" style="danger" data="user_act=withdraw">💳 Pul yechish</tg-button>
+  <tg-button type="callback_data" style="primary" data="user_act=ref">🔗 Taklif qilish</tg-button>
+</tg-button-row>';
+}
+
+function user_referral_html($chat_id, $ref_count, $ref_payment) {
+	$link = 'https://t.me/newopenbujet_bot?start=' . rawurlencode((string)$chat_id);
+	return '<b>🔗 Taklif qilish</b>
+<p>Do\'stlaringizni taklif qiling — har bir referal uchun <b>'.h($ref_payment).' so\'m</b>.</p>
+<blockquote>Qo\'shilganlar: <b>'.h($ref_count).'</b>
+Havola:
+'.$link.'</blockquote>
+<tg-button-row align="center">
+  <tg-button type="copy_text" style="primary" text="'.$link.'">📋 Havolani nusxalash</tg-button>
+</tg-button-row>';
 }
 
 function message_status($set=FALSE){
@@ -395,7 +700,7 @@ function add_notifications($message) {
 
 	foreach ($users as $user) {
 		$message['chat_id'] = $user['id'];
-    	$id = 'notifications/' . md5( generate_uuid() . time() ).'.json';
+    	$id = 'notifications/' . md5( generate_uuid() . time() . $user['id'] ).'.json';
 		file_put_contents($id, json_encode($message));
 		usleep(2);
 	}
