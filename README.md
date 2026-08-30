@@ -38,7 +38,7 @@ Telegram bot for collecting OpenBudget votes, rewarding users, referrals, and ma
 ## Quick start (local)
 
 ```bash
-git clone https://github.com/yetimdasturchi/openbudget-vote-bot.git
+git clone https://github.com/ruslan-raxmonov/openbudget-vote-bot.git
 cd openbudget-vote-bot
 cp .env.example .env
 # Edit .env: BOT_TOKEN, OWNER_ID, PROJECT_ID, WEBHOOK_URL
