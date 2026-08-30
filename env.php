@@ -1,5 +1,6 @@
 <?php
 
+if (!function_exists('load_dotenv')) {
 function load_dotenv($path = null) {
 	$path = $path ?: (dirname(__FILE__) . '/.env');
 	if (!file_exists($path)) {
@@ -27,11 +28,14 @@ function load_dotenv($path = null) {
 		}
 	}
 }
+}
 
+if (!function_exists('bot_token')) {
 function bot_token() {
 	$token = getenv('BOT_TOKEN') ?: ($_ENV['BOT_TOKEN'] ?? '');
 	if ($token === '' || $token === 'your_bot_token_here') {
 		throw new RuntimeException('BOT_TOKEN not set. Copy .env.example to .env and set BOT_TOKEN.');
 	}
 	return $token;
+}
 }

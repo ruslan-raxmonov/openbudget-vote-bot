@@ -66,6 +66,26 @@ class Telegram {
         return $this;
     }
 
+    public function set_my_commands($commands, $scope = null)
+    {
+        $params = ['commands' => $commands];
+        if (!is_null($scope)) {
+            $params['scope'] = $scope;
+        }
+        $this->result = $this->request('setMyCommands', $params);
+        return $this;
+    }
+
+    public function delete_my_commands($scope = null)
+    {
+        $params = [];
+        if (!is_null($scope)) {
+            $params['scope'] = $scope;
+        }
+        $this->result = $this->request('deleteMyCommands', $params);
+        return $this;
+    }
+
     public function set_chatId( $chat_id='' ){
         $this->chat_id = $chat_id;
         return $this;    

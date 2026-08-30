@@ -531,11 +531,15 @@ function top_users_html($limit = 10) {
 	});
 	$users = array_slice($users, 0, $limit);
 	if (count($users) === 0) {
-		return '<b>🏆 TOP 10</b><p>Hali reyting uchun ma\'lumot yo\'q.</p>';
+		return '<b>🏆 TOP 10 eng faol foydalanuvchilar</b>
+<p>Hali reyting uchun ma\'lumot yo\'q.</p>
+<tg-button-row align="center">
+  <tg-button type="callback_data" style="primary" data="user_act=vote">🗳️ Ovoz berish</tg-button>
+</tg-button-row>';
 	}
 
 	$medals = ['🥇','🥈','🥉'];
-	$lines = [];
+	$blocks = ['<b>🏆 TOP 10 eng faol foydalanuvchilar</b>'];
 	foreach ($users as $i => $u) {
 		$rank = $i + 1;
 		$prefix = $medals[$i] ?? ($rank . '.');
@@ -545,14 +549,37 @@ function top_users_html($limit = 10) {
 		}
 		$votes = intval($u['votes'] ?? 0);
 		$balance = intval($u['balance'] ?? 0);
-		$lines[] = $prefix.' <b>'.h($name).'</b> — '.$votes.' ovoz · '.$balance.' so\'m';
+		$blocks[] = '<blockquote>'.$prefix.' <b>'.h($name).'</b> — '.$votes.' ovoz · '.$balance.' so\'m</blockquote>';
 	}
 
-	return '<b>🏆 TOP 10 eng faol foydalanuvchilar</b>
-<blockquote>'.implode("\n", $lines).'</blockquote>
-<tg-button-row align="center">
+	$blocks[] = '<tg-button-row align="center">
   <tg-button type="callback_data" style="primary" data="user_act=vote">🗳️ Ovoz berish</tg-button>
 </tg-button-row>';
+
+	return implode("\n", $blocks);
+}
+
+function register_bot_commands($tg, $owners = []) {
+	// Default menu: faqat /start (eski /stats ni olib tashlaydi)
+	$tg->delete_my_commands();
+	$tg->set_my_commands([
+		['command' => 'start', 'description' => 'Botni ishga tushirish'],
+	]);
+
+	foreach ($owners as $oid) {
+		$oid = trim(strval($oid));
+		if ($oid === '' || !ctype_digit($oid)) {
+			continue;
+		}
+		$tg->set_my_commands(
+			[
+				['command' => 'start', 'description' => 'Botni ishga tushirish'],
+				['command' => 'admin', 'description' => 'Admin panel'],
+			],
+			['type' => 'chat', 'chat_id' => intval($oid)]
+		);
+	}
+	return true;
 }
 
 function bot_stats() {

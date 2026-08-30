@@ -473,6 +473,13 @@ if (! empty( $updates ) ) {
 			$tg->send_chatAction('typing')->send_rich_message(user_referral_html($tg->get_chatId(), $ref, $ref_payment));
 		}else if ($text == '/top' || $text == '🏆 TOP 10') {
 			$tg->send_chatAction('typing')->send_rich_message(top_users_html(10));
+		}else if ($text == '/stats' || $text == '/statistika') {
+			// Eski buyruq — menyudan olib tashlangan
+			if (in_array($tg->get_chatId(), $owners)) {
+				$showAdminPanel();
+			} else {
+				$tg->send_chatAction('typing')->send_message("ℹ️ Asosiy menyu: /start");
+			}
 		}else if ($text == '/haqida' || $text == '🤖 Bot haqida') {
 			$tg->send_chatAction('typing')->send_message( "👨‍💻 Dasturchi: Manuchehr Usmonov\n🌐 Veb-sayt: https://manu.uno/"  );
 		}else if( getUserConfig( $tg->get_chatId(), 'lastmessage') == 'exchange' ){
