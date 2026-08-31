@@ -2,6 +2,29 @@
 
 Botni 24/7 ishlatish uchun Always Free VPS.
 
+## Faqat OPB proxy (Alwaysdata + Oracle)
+
+Bot **Alwaysdata**da qoladi, Oracle faqat `openbudget.uz` API uchun proxy (`opb.php`).
+
+1. Oracle VM oching (Ubuntu 22.04, port **80** ochiq).
+2. Bir buyruq (noutbukdan):
+
+```bash
+cd /home/kaizen/openbudget-vote-bot
+SSHPASS='Alwaysdata_parol' ./deploy/oracle/bootstrap-opb-to-alwaysdata.sh ubuntu@ORACLE_PUBLIC_IP ~/.ssh/oracle_key
+```
+
+Skript Oracle’ga `opb.php` o‘rnatadi, test qiladi, Alwaysdata `.env` da `OPB_PROXY_URL` / `OPB_PROXY_SECRET` yangilaydi.
+
+Qo‘lda (Oracle serverda):
+
+```bash
+cd ~/opb-proxy-setup && sudo ./deploy/oracle/install-opb-proxy.sh
+# chiqadigan URL va SECRET ni Alwaysdata .env ga yozing
+```
+
+**502 xato** = eski cloudflared tunnel o‘chgan. Oracle proxy yoki yangi tunnel kerak.
+
 ## 1) Oracle akkaunt va VM
 
 1. https://cloud.oracle.com — ro‘yxatdan o‘ting (karta so‘raydi, odatda pullik olmaydi).

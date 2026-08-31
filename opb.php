@@ -181,6 +181,40 @@ function opb_dispatch($method, $data = []) {
     }
 }
 
-if (isset($_GET['method']) && basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'opb.php') {
-    echo json_encode(opb_dispatch($_GET['method'], $_POST), JSON_PRETTY_PRINT);
+if (basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'opb.php') {
+    @ini_set('display_errors', '0');
+    error_reporting(E_ALL);
+    header('Content-Type: application/json; charset=utf-8');
+
+    // Optional shared secret for remote callers (Alwaysdata → proxy)
+    if (file_exists(__DIR__ . '/env.php')) {
+        require_once __DIR__ . '/env.php';
+        load_dotenv();
+    }
+    $expected = getenv('OPB_PROXY_SECRET') ?: ($_ENV['OPB_PROXY_SECRET'] ?? '');
+    if ($expected !== '') {
+        $got = $_SERVER['HTTP_X_OPB_PROXY_SECRET'] ?? '';
+        if (!hash_equals($expected, strval($got))) {
+            http_response_code(403);
+            echo json_encode(['code' => 403, 'data' => ['error' => 'Forbidden']], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
+    $method = $_GET['method'] ?? ($_POST['method'] ?? '');
+    if ($method === '') {
+        http_response_code(400);
+        echo json_encode(['code' => 400, 'data' => ['error' => 'method required']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $raw = file_get_contents('php://input');
+    $data = json_decode($raw, true);
+    if (!is_array($data)) {
+        $data = is_array($_POST) ? $_POST : [];
+    }
+    unset($data['method']);
+
+    echo json_encode(opb_dispatch($method, $data), JSON_UNESCAPED_UNICODE);
+    exit;
 }

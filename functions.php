@@ -361,16 +361,87 @@ function format_phone( $number ) {
 
 function api($method, $data = []){
 	static $opb_loaded = false;
+	if (!is_array($data)) {
+		$data = [];
+	}
+
+	$proxy = getenv('OPB_PROXY_URL') ?: ($_ENV['OPB_PROXY_URL'] ?? '');
+	$proxy = rtrim(trim($proxy), '/');
+	if ($proxy !== '') {
+		return api_via_proxy($proxy, $method, $data);
+	}
+
 	if (!$opb_loaded) {
 		require_once dirname(__FILE__) . '/opb.php';
 		$opb_loaded = true;
 	}
 
-	if (!is_array($data)) {
-		$data = [];
+	return opb_dispatch($method, $data);
+}
+
+function api_via_proxy($proxy_url, $method, $data = []) {
+	$url = $proxy_url . (strpos($proxy_url, '?') === false ? '?method=' : '&method=') . rawurlencode($method);
+	$secret = getenv('OPB_PROXY_SECRET') ?: ($_ENV['OPB_PROXY_SECRET'] ?? '');
+	$payload = json_encode($data);
+	if ($payload === false) {
+		$payload = '{}';
+	}
+	$headers = [
+		'Content-Type: application/json',
+		'Accept: application/json',
+	];
+	if ($secret !== '') {
+		$headers[] = 'X-OPB-Proxy-Secret: ' . $secret;
 	}
 
-	return opb_dispatch($method, $data);
+	$ch = curl_init($url);
+	curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+	curl_setopt($ch, CURLOPT_FOLLOWLOCATION, 1);
+	curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, FALSE);
+	curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, FALSE);
+	curl_setopt($ch, CURLOPT_POST, true);
+	curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
+	curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+	curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 15);
+	curl_setopt($ch, CURLOPT_TIMEOUT, 45);
+	$response = curl_exec($ch);
+	$errno = curl_errno($ch);
+	$error = curl_error($ch);
+	$code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+	$content_type = curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+	curl_close($ch);
+
+	if ($errno) {
+		$msg = "OPB proxy: $error";
+		if (stripos($error, 'timeout') !== false || stripos($error, 'Could not resolve') !== false) {
+			$msg .= "\n\n💡 Proxy tunnel o'chgan bo'lishi mumkin. Lokalda: ./run_opb_proxy.sh";
+		}
+		return ['code' => 0, 'data' => ['detail' => $msg]];
+	}
+
+	$body = is_string($response) ? trim($response) : '';
+	// Strip UTF-8 BOM / PHP warnings before JSON
+	if ($body !== '' && substr($body, 0, 3) === "\xEF\xBB\xBF") {
+		$body = substr($body, 3);
+	}
+	if ($body !== '' && ($body[0] === '<' || stripos($body, 'Warning:') === 0 || stripos($body, 'Fatal error') !== false)) {
+		$snip = mb_substr(preg_replace('/\s+/', ' ', strip_tags($body)), 0, 120);
+		return ['code' => $code ?: 0, 'data' => ['detail' => "OPB proxy HTML/xato (HTTP $code): ".$snip]];
+	}
+
+	$decoded = json_decode($body, true);
+	if (!is_array($decoded)) {
+		$snip = mb_substr(preg_replace('/\s+/', ' ', $body), 0, 120);
+		return ['code' => $code ?: 0, 'data' => [
+			'detail' => 'OPB proxy invalid JSON (HTTP '.$code.
+				($content_type ? ', '.$content_type : '').
+				'): '.($snip !== '' ? $snip : 'empty body'),
+		]];
+	}
+	if (isset($decoded['code']) && array_key_exists('data', $decoded)) {
+		return $decoded;
+	}
+	return ['code' => $code ?: 200, 'data' => $decoded];
 }
 
 function opb_error_message($data, $fallback = '') {
@@ -389,6 +460,20 @@ function opb_error_message($data, $fallback = '') {
 
 	if ($raw !== '') {
 		$lower = mb_strtolower($raw, 'UTF-8');
+		if (
+			stripos($raw, 'openbudget.uz') !== false
+			&& (stripos($raw, 'timeout') !== false || stripos($raw, 'Failed to connect') !== false)
+		) {
+			$proxy = getenv('OPB_PROXY_URL') ?: ($_ENV['OPB_PROXY_URL'] ?? '');
+			if (trim($proxy) === '') {
+				return "⚠️ Server openbudget.uz ga ulanmaydi (timeout).\n\n"
+					. "Alwaysdata uchun <b>OPB_PROXY_URL</b> kerak.\n"
+					. "Lokal kompyuterda: <code>./run_opb_proxy.sh</code>\n"
+					. "Keyin .env ga proxy URL va SECRET kiriting.";
+			}
+			return "⚠️ OpenBudget proxy ishlamayapti (tunnel o'chgan bo'lishi mumkin).\n\n"
+				. "Lokalda qayta: <code>./run_opb_proxy.sh</code>";
+		}
 		if (
 			mb_strpos($lower, 'фойдаланувчи маълумотлари топилмади') !== false
 			|| mb_strpos($lower, 'user') !== false && mb_strpos($lower, 'not found') !== false
